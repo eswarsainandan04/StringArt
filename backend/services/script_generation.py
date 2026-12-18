@@ -9,15 +9,11 @@ and generates an instruction manual matching commercial string art kits:
 """
 
 import io
-import json
 import math
 import os
 import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, Any
-
-import cv2
-import numpy as np
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -36,227 +32,88 @@ from reportlab.platypus import (
 from services.storage import storage
 
 
-def find_chrome_binary() -> Optional[str]:
-    """Finds standard Chrome binary executable paths across Windows, Linux, and Mac."""
-    candidate_paths = [
-        os.environ.get("CHROME_PATH"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        os.path.expanduser(r"~\AppData\Local\Google\Chrome\Application\chrome.exe"),
-        "/usr/bin/google-chrome",
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ]
-    for p in candidate_paths:
-        if p and os.path.exists(p):
-            return p
-    return None
-
-
-def generate_string_art_html(
-    sequence: List[int],
-    size: int = 800,
-    num_pins: int = 240,
-    thickness: float = 0.16,
-) -> str:
-    """Generates the HTML5 canvas script to render the string art without animation,
-    matching the exact visual layout and line drawing logic of StringAnimationCanvas.tsx.
-    """
-    seq_json = json.dumps(sequence)
-    return f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    * {{ margin: 0; padding: 0; box-sizing: border-box; }}
-    body {{
-      background: #ffffff;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: {size}px;
-      height: {size}px;
-      overflow: hidden;
-    }}
-    #artCanvas {{
-      display: block;
-      width: {size}px;
-      height: {size}px;
-    }}
-  </style>
-</head>
-<body>
-  <canvas id="artCanvas" width="{size}" height="{size}"></canvas>
-  <script>
-    (function() {{
-      const canvas = document.getElementById('artCanvas');
-      const ctx = canvas.getContext('2d');
-      const size = {size};
-      const numPins = {num_pins};
-      const sequence = {seq_json};
-      const totalLines = Math.max(0, sequence.length - 1);
-      const FIXED_OPACITY = 0.98;
-      const FIXED_THICKNESS = {thickness};
-
-      // 1. Calculate Pin Coordinates
-      let pins = [];
-      const r = Math.max(1, size / 2 - 2);
-      const cx = size / 2;
-      const cy = size / 2;
-      for (let i = 0; i < numPins; i++) {{
-        const a = (i * 2 * Math.PI) / numPins;
-        pins.push({{
-          x: cx + r * Math.cos(a),
-          y: cy + r * Math.sin(a)
-        }});
-      }}
-
-      // 2. Redraw Base
-      ctx.clearRect(0, 0, size, size);
-
-      // White circular background
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-
-      // Border hoop ring
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, 0, Math.PI * 2);
-      ctx.strokeStyle = '#3a3a55';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      // Pin markers
-      ctx.fillStyle = '#9ca3af';
-      const pR = 1.5;
-      for (let p of pins) {{
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, pR, 0, Math.PI * 2);
-        ctx.fill();
-      }}
-
-      // 3. Instant string art line drawing without animation
-      ctx.strokeStyle = 'rgba(0,0,0,' + FIXED_OPACITY + ')';
-      ctx.lineWidth = FIXED_THICKNESS * (size / 500);
-
-      let prevIdx = sequence[0];
-      for (let i = 0; i < totalLines; i++) {{
-        const nextIdx = sequence[i + 1];
-        if (pins[prevIdx] && pins[nextIdx]) {{
-          ctx.beginPath();
-          ctx.moveTo(pins[prevIdx].x, pins[prevIdx].y);
-          ctx.lineTo(pins[nextIdx].x, pins[nextIdx].y);
-          ctx.stroke();
-        }}
-        prevIdx = nextIdx;
-      }}
-
-      // Export rendered image
-      window.renderedDataUrl = canvas.toDataURL('image/png');
-      document.title = 'STRING_ART_READY';
-    }})();
-  </script>
-</body>
-</html>"""
-
-
 def render_string_art_image(
     sequence: List[int],
     size: int = 800,
     num_pins: int = 240,
     thickness: float = 0.16,
 ) -> Optional[bytes]:
-    """Renders the circular string art PNG directly in Python/OpenCV (no browser/Selenium required).
-
-    Uses supersampled rasterization matching HTML5 canvas sub-pixel line thickness
-    (FIXED_THICKNESS * size / 500) so outputs render fast (~40ms, ~10MB RAM) in Docker/AWS.
-    """
-    if not sequence or len(sequence) < 2:
+    """Renders the circular string art directly in memory via skia-python (matching HTML5 Canvas) and returns PNG bytes."""
+    if not sequence or len(sequence) < 2 or num_pins <= 0 or size <= 0:
         return None
 
     try:
-        line_width = max(0.08, float(thickness or 0.16)) * (size / 500.0)
-        ss = max(2, min(6, int(round(1.0 / line_width))))
-        ss_size = size * ss
+        import skia
 
-        # 1. Calculate supersampled pin coordinates matching generate_string_art_html
+        surface = skia.Surface(size, size)
+        if surface is None:
+            return None
+
+        skia_canvas = surface.getCanvas()
+        skia_canvas.clear(skia.ColorTRANSPARENT)
+
         r = max(1.0, size / 2.0 - 2.0)
-        cx = cy = size / 2.0
-        r_ss = r * ss
-        cx_ss = cy_ss = ss_size / 2.0
-
-        pins_ss = [
+        cx = size / 2.0
+        cy = size / 2.0
+        pins = [
             (
-                int(round(cx_ss + r_ss * math.cos(i * 2.0 * math.pi / num_pins))),
-                int(round(cy_ss + r_ss * math.sin(i * 2.0 * math.pi / num_pins))),
+                cx + r * math.cos((i * 2.0 * math.pi) / num_pins),
+                cy + r * math.sin((i * 2.0 * math.pi) / num_pins),
             )
             for i in range(num_pins)
         ]
 
-        # 2. Draw lines onto white supersampled grayscale buffer and downsample with area averaging
-        canvas_ss = np.full((ss_size, ss_size), 255, dtype=np.uint8)
+        # White circular background
+        bg_paint = skia.Paint(
+            AntiAlias=True,
+            Style=skia.Paint.kFill_Style,
+            Color=skia.ColorWHITE,
+        )
+        skia_canvas.drawCircle(cx, cy, r, bg_paint)
+
+        # Border hoop ring (#3a3a55)
+        hoop_paint = skia.Paint(
+            AntiAlias=True,
+            Style=skia.Paint.kStroke_Style,
+            StrokeWidth=2.0,
+            Color=skia.Color(0x3A, 0x3A, 0x55, 255),
+        )
+        skia_canvas.drawCircle(cx, cy, r, hoop_paint)
+
+        # Pin markers (#9ca3af)
+        pin_paint = skia.Paint(
+            AntiAlias=True,
+            Style=skia.Paint.kFill_Style,
+            Color=skia.Color(0x9C, 0xA3, 0xAF, 255),
+        )
+        for px, py in pins:
+            skia_canvas.drawCircle(px, py, 1.5, pin_paint)
+
+        # String art lines matching HTML5 canvas stroke opacity (0.98) and fractional lineWidth
+        fixed_opacity = 0.98
+        line_paint = skia.Paint(
+            AntiAlias=True,
+            Style=skia.Paint.kStroke_Style,
+            StrokeWidth=float(thickness) * (size / 500.0),
+            Color=skia.Color(0, 0, 0, int(round(fixed_opacity * 255))),
+        )
+
         prev_idx = sequence[0]
-        for idx in sequence[1:]:
-            if 0 <= prev_idx < num_pins and 0 <= idx < num_pins:
-                cv2.line(canvas_ss, pins_ss[prev_idx], pins_ss[idx], 0, thickness=1, lineType=cv2.LINE_8)
-            prev_idx = idx
+        for next_idx in sequence[1:]:
+            if 0 <= prev_idx < num_pins and 0 <= next_idx < num_pins:
+                x0, y0 = pins[prev_idx]
+                x1, y1 = pins[next_idx]
+                skia_canvas.drawLine(x0, y0, x1, y1, line_paint)
+            prev_idx = next_idx
 
-        gray = cv2.resize(canvas_ss, (size, size), interpolation=cv2.INTER_AREA)
-
-        # 3. Compose BGRA circular frame (transparent outside hoop, white inside)
-        bgra = np.empty((size, size, 4), dtype=np.uint8)
-        bgra[:, :, 0] = gray
-        bgra[:, :, 1] = gray
-        bgra[:, :, 2] = gray
-        bgra[:, :, 3] = 0
-
-        # Anti-aliased circular alpha mask (radius r + 1 covers the 2px hoop border)
-        alpha_mask = np.zeros((size, size), dtype=np.uint8)
-        cv2.circle(
-            alpha_mask,
-            (int(round(cx)), int(round(cy))),
-            int(round(r + 1.0)),
-            255,
-            thickness=-1,
-            lineType=cv2.LINE_AA,
-        )
-        bgra[:, :, 3] = alpha_mask
-
-        # Border hoop ring (#3a3a55 -> BGR: 85, 58, 58)
-        cv2.circle(
-            bgra,
-            (int(round(cx)), int(round(cy))),
-            int(round(r)),
-            (85, 58, 58, 255),
-            thickness=2,
-            lineType=cv2.LINE_AA,
-        )
-
-        # Perimeter pin markers (#9ca3af -> BGR: 175, 163, 156, radius ~1.5px)
-        shift = 4
-        scale = 1 << shift
-        for i in range(num_pins):
-            a = i * 2.0 * math.pi / num_pins
-            px = int(round((cx + r * math.cos(a)) * scale))
-            py = int(round((cy + r * math.sin(a)) * scale))
-            cv2.circle(
-                bgra,
-                (px, py),
-                int(round(1.5 * scale)),
-                (175, 163, 156, 255),
-                thickness=-1,
-                lineType=cv2.LINE_AA,
-                shift=shift,
-            )
-
-        ok, encoded = cv2.imencode(".png", bgra)
-        if ok:
-            return encoded.tobytes()
+        snapshot = surface.makeImageSnapshot()
+        if snapshot is None:
+            return None
+        png_data = snapshot.encodeToData()
+        return bytes(png_data) if png_data is not None else None
     except Exception as e:
-        print(f"[STRING ART RENDER ERROR] {e}")
-    return None
+        print(f"[STRING ART SKIA RENDER ERROR] {e}")
+        return None
 
 
 class CenteredPageNumberCanvas(canvas.Canvas):

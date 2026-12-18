@@ -31,8 +31,9 @@ opencv-python-headless==4.11.0.86
 Pillow==12.3.0
 numpy==2.4.6
 
-# Weaving Instruction PDF Generation
+# Weaving Instruction PDF & Vector String Art Rendering
 reportlab==5.0.1
+skia-python==144.1
 
 # Cloud Storage (S3 / R2 / Supabase) & Networking
 boto3==1.42.59

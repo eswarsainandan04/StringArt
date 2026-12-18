@@ -6,12 +6,15 @@ ENV PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
-# Install system dependencies required by OpenCV, ONNX Runtime, and Rembg
+# Install system dependencies required by OpenCV, ONNX Runtime, Rembg, and Skia
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
     libgomp1 \
     libgl1 \
+    libgl1-mesa-dri \
+    libegl1 \
+    libfontconfig1 \
     libglib2.0-0 \
     curl \
     && rm -rf /var/lib/apt/lists/*
