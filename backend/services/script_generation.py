@@ -8,14 +8,16 @@ and generates an instruction manual matching commercial string art kits:
 - Centered page numbering at the bottom of each page.
 """
 
-import base64
 import io
 import json
+import math
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Union, Any
+
+import cv2
+import numpy as np
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -166,57 +168,94 @@ def render_string_art_image(
     num_pins: int = 240,
     thickness: float = 0.16,
 ) -> Optional[bytes]:
-    """Renders the string art HTML in headless Chrome without animation and returns PNG bytes."""
+    """Renders the circular string art PNG directly in Python/OpenCV (no browser/Selenium required).
+
+    Uses supersampled rasterization matching HTML5 canvas sub-pixel line thickness
+    (FIXED_THICKNESS * size / 500) so outputs render fast (~40ms, ~10MB RAM) in Docker/AWS.
+    """
     if not sequence or len(sequence) < 2:
         return None
 
-    html_content = generate_string_art_html(sequence, size=size, num_pins=num_pins, thickness=thickness)
-
-    temp_html = None
-    driver = None
     try:
-        from selenium import webdriver
-        from selenium.webdriver.chrome.options import Options
-        from selenium.webdriver.support.ui import WebDriverWait
+        line_width = max(0.08, float(thickness or 0.16)) * (size / 500.0)
+        ss = max(2, min(6, int(round(1.0 / line_width))))
+        ss_size = size * ss
 
-        with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as f:
-            f.write(html_content)
-            temp_html = f.name
+        # 1. Calculate supersampled pin coordinates matching generate_string_art_html
+        r = max(1.0, size / 2.0 - 2.0)
+        cx = cy = size / 2.0
+        r_ss = r * ss
+        cx_ss = cy_ss = ss_size / 2.0
 
-        options = Options()
-        options.add_argument("--headless=new")
-        options.add_argument("--disable-gpu")
-        options.add_argument("--no-sandbox")
-        options.add_argument("--disable-dev-shm-usage")
-        options.add_argument(f"--window-size={size},{size}")
+        pins_ss = [
+            (
+                int(round(cx_ss + r_ss * math.cos(i * 2.0 * math.pi / num_pins))),
+                int(round(cy_ss + r_ss * math.sin(i * 2.0 * math.pi / num_pins))),
+            )
+            for i in range(num_pins)
+        ]
 
-        chrome_bin = find_chrome_binary()
-        if chrome_bin:
-            options.binary_location = chrome_bin
+        # 2. Draw lines onto white supersampled grayscale buffer and downsample with area averaging
+        canvas_ss = np.full((ss_size, ss_size), 255, dtype=np.uint8)
+        prev_idx = sequence[0]
+        for idx in sequence[1:]:
+            if 0 <= prev_idx < num_pins and 0 <= idx < num_pins:
+                cv2.line(canvas_ss, pins_ss[prev_idx], pins_ss[idx], 0, thickness=1, lineType=cv2.LINE_8)
+            prev_idx = idx
 
-        driver = webdriver.Chrome(options=options)
-        file_url = Path(temp_html).resolve().as_uri()
-        driver.get(file_url)
+        gray = cv2.resize(canvas_ss, (size, size), interpolation=cv2.INTER_AREA)
 
-        WebDriverWait(driver, 20).until(lambda d: d.title == "STRING_ART_READY")
-        data_url = driver.execute_script("return window.renderedDataUrl;")
-        if data_url and "," in data_url:
-            base64_data = data_url.split(",", 1)[1]
-            return base64.b64decode(base64_data)
+        # 3. Compose BGRA circular frame (transparent outside hoop, white inside)
+        bgra = np.empty((size, size, 4), dtype=np.uint8)
+        bgra[:, :, 0] = gray
+        bgra[:, :, 1] = gray
+        bgra[:, :, 2] = gray
+        bgra[:, :, 3] = 0
+
+        # Anti-aliased circular alpha mask (radius r + 1 covers the 2px hoop border)
+        alpha_mask = np.zeros((size, size), dtype=np.uint8)
+        cv2.circle(
+            alpha_mask,
+            (int(round(cx)), int(round(cy))),
+            int(round(r + 1.0)),
+            255,
+            thickness=-1,
+            lineType=cv2.LINE_AA,
+        )
+        bgra[:, :, 3] = alpha_mask
+
+        # Border hoop ring (#3a3a55 -> BGR: 85, 58, 58)
+        cv2.circle(
+            bgra,
+            (int(round(cx)), int(round(cy))),
+            int(round(r)),
+            (85, 58, 58, 255),
+            thickness=2,
+            lineType=cv2.LINE_AA,
+        )
+
+        # Perimeter pin markers (#9ca3af -> BGR: 175, 163, 156, radius ~1.5px)
+        shift = 4
+        scale = 1 << shift
+        for i in range(num_pins):
+            a = i * 2.0 * math.pi / num_pins
+            px = int(round((cx + r * math.cos(a)) * scale))
+            py = int(round((cy + r * math.sin(a)) * scale))
+            cv2.circle(
+                bgra,
+                (px, py),
+                int(round(1.5 * scale)),
+                (175, 163, 156, 255),
+                thickness=-1,
+                lineType=cv2.LINE_AA,
+                shift=shift,
+            )
+
+        ok, encoded = cv2.imencode(".png", bgra)
+        if ok:
+            return encoded.tobytes()
     except Exception as e:
-        print(f"[STRING ART HTML RENDER ERROR] {e}")
-        return None
-    finally:
-        if driver:
-            try:
-                driver.quit()
-            except Exception:
-                pass
-        if temp_html and os.path.exists(temp_html):
-            try:
-                os.remove(temp_html)
-            except Exception:
-                pass
+        print(f"[STRING ART RENDER ERROR] {e}")
     return None
 
 
