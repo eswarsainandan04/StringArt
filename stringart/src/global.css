@@ -1,0 +1,23 @@
+:root {
+  --color-bg: #F4F0EA;
+  --color-card: #FFFFFF;
+  --color-card-border: #E8E2D8;
+  --color-primary: #E0AA32;
+  --color-primary-hover: #C99422;
+  --color-text-main: #1C1917;
+  --color-text-secondary: #78716C;
+  --color-tag-bg: #F6EFE3;
+  --color-tag-text: #7C6947;
+  --font-display:
+    Spline Sans, Inter, ui-sans-serif, system-ui, sans-serif, Apple Color Emoji, Segoe UI Emoji,
+    Segoe UI Symbol, Noto Color Emoji;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, Liberation Mono, Courier New, monospace;
+}
+
+body {
+  background-color: #F4F0EA;
+  color: #1C1917;
+  font-family: var(--font-display);
+}
+

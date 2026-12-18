@@ -1,0 +1,64 @@
+# ==========================================
+# Environment Variables & Secrets (CRITICAL)
+# ==========================================
+.env
+.env.*
+!.env.example
+
+# ==========================================
+# Python / Backend
+# ==========================================
+venv/
+.venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local user-generated storage
+backend/storage/images/*
+backend/storage/gcode/*
+backend/storage/scripts/*
+!backend/storage/images/.gitkeep
+!backend/storage/gcode/.gitkeep
+!backend/storage/scripts/.gitkeep
+
+# ==========================================
+# Node / React Native / Expo
+# ==========================================
+node_modules/
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.keystore
+*.mobileprovision
+.metro-health-check*
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+*.tsbuildinfo
+
+# ==========================================
+# IDEs, AI Agents & OS Files
+# ==========================================
+.vscode/
+.idea/
+.claude/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

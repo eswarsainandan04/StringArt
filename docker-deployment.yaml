@@ -1,0 +1,131 @@
+# ==============================================================================
+# String Art Backend - AWS EC2 Production Docker Deployment
+# ==============================================================================
+# Usage on AWS EC2 (Ubuntu / Amazon Linux with Docker & Docker Compose v2):
+#
+#   1. HTTP only (using EC2 Public IP, e.g. http://<EC2_PUBLIC_IP>):
+#        docker compose -f docker-deployment.yaml up -d --build
+#
+#   2. HTTPS with automatic Let's Encrypt SSL (point your domain A record to EC2):
+#        DOMAIN_NAME=api.yourdomain.com docker compose -f docker-deployment.yaml up -d --build
+#
+#   3. Optional self-hosted PostgreSQL on EC2 (if not using Supabase / AWS RDS):
+#        docker compose -f docker-deployment.yaml --profile local-db up -d --build
+#
+# AWS EC2 Security Group Inbound Rules:
+#   - Port 22  (SSH)   -> Your IP
+#   - Port 80  (HTTP)  -> 0.0.0.0/0 (required for HTTP & Let's Encrypt challenge)
+#   - Port 443 (HTTPS) -> 0.0.0.0/0 (required for production mobile app traffic)
+# ==============================================================================
+
+name: stringart-aws
+
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: stringart-backend:latest
+    container_name: stringart_backend_prod
+    restart: always
+    init: true
+    env_file:
+      - ./backend/.env
+    environment:
+      APP_ENV: production
+      DEBUG: "false"
+      HOST: 0.0.0.0
+      PORT: 8000
+      # Persist Rembg / U2Net ONNX models across container restarts
+      U2NET_HOME: /root/.u2net
+    # Override the dev --reload command in backend/Dockerfile for production
+    command:
+      - sh
+      - -c
+      - "uvicorn main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS:-2} --proxy-headers --forwarded-allow-ips '*'"
+    expose:
+      - "8000"
+    volumes:
+      - backend_storage:/app/storage
+      - u2net_cache:/root/.u2net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/api/system/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    networks:
+      - stringart_net
+
+  # Reverse Proxy with automatic HTTPS (Let's Encrypt) when DOMAIN_NAME is set
+  proxy:
+    image: caddy:2-alpine
+    container_name: stringart_proxy
+    restart: always
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    command:
+      - caddy
+      - reverse-proxy
+      - --from
+      - ${DOMAIN_NAME:-:80}
+      - --to
+      - backend:8000
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - stringart_net
+
+  # Optional local PostgreSQL container (enable with: --profile local-db)
+  db:
+    image: postgres:16-alpine
+    container_name: stringart_db_prod
+    profiles:
+      - local-db
+    restart: always
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-stringart}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/database.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-stringart}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - stringart_net
+
+volumes:
+  backend_storage:
+  u2net_cache:
+  caddy_data:
+  caddy_config:
+  postgres_data:
+
+networks:
+  stringart_net:
+    driver: bridge
